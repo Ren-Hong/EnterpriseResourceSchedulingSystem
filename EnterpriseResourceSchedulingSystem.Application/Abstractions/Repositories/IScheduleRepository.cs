@@ -38,8 +38,8 @@ public interface IScheduleRepository
     /// <summary>增加尚未開始的開放時段名額，新增後的名額不得超過設備版本上限。</summary>
     Task<bool> IncreaseCapacityAsync(Guid slotId, int capacity, string actor, CancellationToken ct);
 
-    /// <summary>檢查時段名額、人員使用權限、身分費率及撞期，符合條件時建立預約。</summary>
-    Task<bool> BookAsync(Guid slotId, Guid userId, string actor, CancellationToken ct);
+    /// <summary>符合人員使用權限、身分費率及跨時段撞期限制時，寫入預約。</summary>
+    Task<bool> InsertBookingAsync(Guid slotId, Domain.Scheduling.SlotBooking booking, string actor, CancellationToken ct);
 
     /// <summary>取消指定時段中的單筆有效預約並記錄取消時間與操作者。</summary>
     Task<bool> CancelBookingAsync(Guid slotId, Guid bookingId, string actor, CancellationToken ct);

@@ -79,13 +79,15 @@ public sealed class ScheduleService(IScheduleRepository schedules, IResourceConf
             if (!versions.Any(version => version.ResourceConfigId == request.ResourceConfigId))
                 throw new ScheduleConflictException("新日期須在原設備版本的生效期間內。");
 
-            if (await schedules.GetSlotForUpdateAsync(slotId, token) is null)
+            var state = await schedules.GetSlotForUpdateAsync(slotId, token);
+            if (state is not { } current)
                 throw new KeyNotFoundException("找不到時段。");
 
             if (await schedules.HasOverlapAsync(request.ResourceId, start, end, token, slotId))
                 throw new ScheduleConflictException("此設備在該時間已有時段。");
 
-            if (!await schedules.RescheduleSlotAsync(slotId, request, start, end, actor, token))
+            if (!current.Slot.TryReschedule(start, end, current.UtcNow) ||
+                !await schedules.RescheduleSlotAsync(current.Slot.Id, request, current.Slot.StartsAtUtc, current.Slot.EndsAtUtc, actor, token))
                 throw new ScheduleConflictException("只能調整尚未開始且無有效預約的開放時段。若時段已被變更，請重新載入後再試。");
 
             return true;
@@ -108,17 +110,17 @@ public sealed class ScheduleService(IScheduleRepository schedules, IResourceConf
             if (!await schedules.LockBookingUserAsync(userId, token)) return false;
 
             var state = await schedules.GetSlotForUpdateAsync(slotId, token);
-            if (state is not { } current || !current.Slot.CanAcceptBooking(current.UtcNow))
+            if (state is not { } current || current.Slot.Book(userId, current.UtcNow) is not { } booking)
                 return false;
 
-            return await schedules.BookAsync(current.Slot.Id, userId, actor, token);
+            return await schedules.InsertBookingAsync(current.Slot.Id, booking, actor, token);
         }, ct);
 
     public Task<bool> CancelBookingAsync(Guid slotId, Guid bookingId, string actor, CancellationToken ct)
         => unitOfWork.ExecuteInTransactionAsync(async token =>
         {
             var state = await schedules.GetSlotForUpdateAsync(slotId, token);
-            if (state is not { } current || !current.Slot.AllowsBookingCancellation())
+            if (state is not { } current || !current.Slot.TryCancelBooking(bookingId))
                 return false;
 
             return await schedules.CancelBookingAsync(current.Slot.Id, bookingId, actor, token);

@@ -194,20 +194,24 @@ public sealed class ScheduleRepository(IUnitOfWork unitOfWork) : IScheduleReposi
     {
         const string sql = """
             SELECT s.UIDSLOTID AS SlotId, s.NVCHSTATUS AS Status, s.DTMSTARTAT AS StartsAtUtc,
-                   s.INTCAPACITY AS Capacity, c.INTMAXUSER AS CapacityLimit,
-                   (SELECT COUNT(*) FROM dbo.ERSSSCHTBL AS b
-                    WHERE b.UIDSLOTID = s.UIDSLOTID AND b.NVCHSTATUS = N'BOOKED') AS BookedCount,
+                   s.DTMENDAT AS EndsAtUtc, s.INTCAPACITY AS Capacity, c.INTMAXUSER AS CapacityLimit,
                    SYSUTCDATETIME() AS UtcNow
             FROM dbo.ERSSSLOTTBL AS s WITH (UPDLOCK, HOLDLOCK)
             LEFT JOIN dbo.ERSSRESCFGTBL AS c ON c.UIDRESCFGID = s.UIDRESCFGID
             WHERE s.UIDSLOTID = @SlotId;
+
+            SELECT UIDSCHID AS Id, UIDUSERID AS UserId
+            FROM dbo.ERSSSCHTBL
+            WHERE UIDSLOTID = @SlotId AND NVCHSTATUS = N'BOOKED';
             """;
 
-        var row = await unitOfWork.Connection.QuerySingleOrDefaultAsync<SlotForUpdateRow>(Command(sql, new { SlotId = slotId }, ct));
+        using var results = await unitOfWork.Connection.QueryMultipleAsync(Command(sql, new { SlotId = slotId }, ct));
+        var row = await results.ReadSingleOrDefaultAsync<SlotForUpdateRow>();
         if (row is null) return null;
 
+        var bookings = await results.ReadAsync<SlotBooking>();
         Enum.TryParse<ScheduleSlotStatus>(row.Status, ignoreCase: true, out var status);
-        return (new Slot(row.SlotId, status, row.StartsAtUtc, row.Capacity, row.BookedCount, row.CapacityLimit), row.UtcNow);
+        return (new Slot(row.SlotId, status, row.StartsAtUtc, row.EndsAtUtc, row.Capacity, bookings, row.CapacityLimit), row.UtcNow);
     }
 
     public async Task<bool> IncreaseCapacityAsync(Guid slotId, int capacity, string actor, CancellationToken ct)
@@ -225,12 +229,12 @@ public sealed class ScheduleRepository(IUnitOfWork unitOfWork) : IScheduleReposi
         return await unitOfWork.Connection.ExecuteAsync(Command(sql, new { SlotId = slotId, Capacity = capacity, Actor = actor }, ct)) == 1;
     }
 
-    public async Task<bool> BookAsync(Guid slotId, Guid userId, string actor, CancellationToken ct)
+    public async Task<bool> InsertBookingAsync(Guid slotId, SlotBooking booking, string actor, CancellationToken ct)
     {
-        var parameters = new { SlotId = slotId, UserId = userId, Actor = actor };
+        var parameters = new { SlotId = slotId, BookingId = booking.Id, booking.UserId, Actor = actor };
         const string insert = """
-            INSERT INTO dbo.ERSSSCHTBL (UIDSLOTID, UIDUSERID, UIDIDNTYPE, NUMFEE, VCHCREATEBY)
-            SELECT s.UIDSLOTID, u.UIDUSERID, u.UIDIDNTYPE, fee.NUMFEE, @Actor
+            INSERT INTO dbo.ERSSSCHTBL (UIDSCHID, UIDSLOTID, UIDUSERID, UIDIDNTYPE, NUMFEE, VCHCREATEBY)
+            SELECT @BookingId, s.UIDSLOTID, u.UIDUSERID, u.UIDIDNTYPE, fee.NUMFEE, @Actor
             FROM dbo.ERSSSLOTTBL AS s
             JOIN dbo.ERSSUSERRESTBL AS access ON access.UIDRESID = s.UIDRESID AND access.UIDUSERID = @UserId
             JOIN dbo.ERSSUSERTBL AS u ON u.UIDUSERID = access.UIDUSERID
@@ -294,8 +298,8 @@ public sealed class ScheduleRepository(IUnitOfWork unitOfWork) : IScheduleReposi
         return await unitOfWork.Connection.ExecuteScalarAsync<bool>(Command(sql, new { SlotId = slotId, Actor = actor }, ct));
     }
 
-    private sealed record SlotForUpdateRow(Guid SlotId, string Status, DateTime StartsAtUtc,
-        int Capacity, int? CapacityLimit, int BookedCount, DateTime UtcNow);
+    private sealed record SlotForUpdateRow(Guid SlotId, string Status, DateTime StartsAtUtc, DateTime EndsAtUtc,
+        int Capacity, int? CapacityLimit, DateTime UtcNow);
 
     private CommandDefinition Command(string sql, object parameters, CancellationToken ct)
         => new(sql, parameters, transaction: unitOfWork.Transaction, cancellationToken: ct);
